@@ -652,8 +652,9 @@ const rid=n=>[...crypto.getRandomValues(new Uint8Array(n))].map(b=>b.toString(16
 const rt={ws:null,ch:{},ref:0,want:false,tries:0};
 function rtSend(topic,event,payload,jr,ref=String(++rt.ref)){if(rt.ws&&rt.ws.readyState===1)rt.ws.send(JSON.stringify({topic,event,payload,ref,join_ref:jr||null}));return ref}
 function rtOpen(){const c=lobCfg();rt.want=true;if(!c||rt.ws)return;const ws=rt.ws=new WebSocket(c.url.replace(/^http/,'ws').replace(/\/$/,'')+'/realtime/v1/websocket?apikey='+encodeURIComponent(c.key)+'&vsn=1.0.0');
-  ws.onopen=()=>{rt.tries=0;clearInterval(rt.hb);rt.hb=setInterval(()=>rtSend('phoenix','heartbeat',{}),20000);for(const t in rt.ch)rtDoJoin(rt.ch[t])};
-  ws.onmessage=e=>{let m;try{m=JSON.parse(e.data)}catch(_){return}const c=rt.ch[m.topic];if(!c)return;const p=m.payload||{};
+  const slow=setTimeout(()=>{if(rt.ws===ws&&ws.readyState===0)rtDead()},8000);
+  ws.onopen=()=>{clearTimeout(slow);rt.tries=0;rt.alive=Date.now();clearInterval(rt.hb);rt.hb=setInterval(rtBeat,15000);for(const t in rt.ch)rtDoJoin(rt.ch[t])};
+  ws.onmessage=e=>{rt.alive=Date.now();let m;try{m=JSON.parse(e.data)}catch(_){return}const c=rt.ch[m.topic];if(!c)return;const p=m.payload||{};
     if(m.event==='phx_reply'&&m.ref===c.jr){if(p.status==='ok'){c.ok=true;if(c.meta)rtTrack(c);for(const q of c.q.splice(0))rtCast(c,q);if(c.up)c.up()}else if(c.fail)c.fail(p.response)}
     else if(m.event==='broadcast'){if(c.msg&&p.payload)c.msg(p.payload)}
     else if(m.event==='presence_state'){c.who={};for(const k in p)c.who[k]=(p[k].metas||[]).slice(-1)[0];if(c.see)c.see()}
@@ -661,14 +662,18 @@ function rtOpen(){const c=lobCfg();rt.want=true;if(!c||rt.ws)return;const ws=rt.
     else if((m.event==='phx_error'||m.event==='phx_close')&&(m.join_ref||m.ref||c.jr)===c.jr){c.ok=false;setTimeout(()=>{if(rt.ch[m.topic]===c&&!c.ok)rtDoJoin(c)},2500)}};
   ws.onclose=()=>{if(rt.ws!==ws)return;rt.ws=null;clearInterval(rt.hb);for(const t in rt.ch)rt.ch[t].ok=false;if(rt.want){lobSay(rt.tries>1?'Cannot reach the online server. Check your internet. Still trying\u2026':'Connecting\u2026');setTimeout(()=>{if(rt.want)rtOpen()},Math.min(15000,1000*2**rt.tries++))}}}
 function rtClose(){rt.want=false;clearInterval(rt.hb);const w=rt.ws;rt.ws=null;rt.ch={};if(w)w.close()}
-function rtDoJoin(c){c.ok=false;c.jr=String(++rt.ref);rtSend(c.t,'phx_join',{config:{broadcast:{ack:false,self:false},presence:{enabled:!!c.meta,key:lob.id},postgres_changes:[],private:false}},c.jr,c.jr)}
+/* a phone that slept or changed network can hold a dead line that still looks open: ask for a sign of life, and reconnect if none comes */
+function rtDead(){const w=rt.ws;if(!w)return;w.onclose();try{w.close()}catch(e){}}
+function rtBeat(){const w=rt.ws;if(!w){if(rt.want){rt.tries=0;rtOpen()}return}if(w.readyState!==1)return;const t=Date.now();rtSend('phoenix','heartbeat',{});setTimeout(()=>{if(rt.ws===w&&rt.alive<t)rtDead()},4000)}
+addEventListener('online',()=>{if(rt.want)rtBeat()});
+function rtDoJoin(c){c.ok=false;const j=c.jr=String(++rt.ref);rtSend(c.t,'phx_join',{config:{broadcast:{ack:false,self:false},presence:{enabled:!!c.meta,key:lob.id},postgres_changes:[],private:false}},c.jr,c.jr);setTimeout(()=>{if(rt.ch[c.t]===c&&!c.ok&&c.jr===j&&rt.ws&&rt.ws.readyState===1)rtDoJoin(c)},6000)}
 function rtJoin(name,o){const c=Object.assign({t:'realtime:'+name,q:[],who:{},ok:false},o);rt.ch[c.t]=c;if(rt.ws&&rt.ws.readyState===1)rtDoJoin(c);return c}
 function rtLeave(c){if(!c||rt.ch[c.t]!==c)return;delete rt.ch[c.t];rtSend(c.t,'phx_leave',{},c.jr)}
 function rtCast(c,m){if(c.ok)rtSend(c.t,'broadcast',{type:'broadcast',event:'m',payload:m},c.jr);else if(c.q.length<400)c.q.push(m)}
 /* the free plan allows 5 presence updates per player in 30 seconds, so changes are spaced out and only the newest is sent */
 function rtTrack(c){if(!c.ok)return;const now=Date.now();rt.tk=(rt.tk||[]).filter(t=>now-t<32000);if(rt.tk.length>3){if(!c.tt)c.tt=setTimeout(()=>{c.tt=0;if(rt.ch[c.t]===c)rtTrack(c)},32100-(now-rt.tk[0]));return}rt.tk.push(now);rtSend(c.t,'presence',{type:'presence',event:'track',payload:c.meta},c.jr)}
 
-const lob={id:rid(8),name:'',live:false,room:null,out:null,ask:null,peer:''};
+const lob={id:rid(8),name:'',live:false,room:null,out:null,ask:null,peer:'',done:new Set()};
 try{lob.name=(localStorage.getItem('tvd-player')||'').slice(0,16)}catch(e){}
 const cleanName=s=>String(s||'').replace(/[\p{Cc}\p{Cf}]/gu,'').replace(/\s+/g,' ').trim().slice(0,16);
 function lobCfg(){const c=window.TVD_ONLINE;if(!c||typeof c.url!=='string'||typeof c.key!=='string'||!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(c.url.trim())||c.key.trim().length<20)return null;return{url:c.url.trim(),key:c.key.trim()}}
@@ -688,61 +693,88 @@ function lobState(st){if(lob.main&&lob.main.meta.st!==st){lob.main.meta={name:lo
 function netTag(){return new Promise(r=>{let pc;const end=v=>{clearTimeout(t);try{pc&&pc.close()}catch(e){}r(v)},t=setTimeout(()=>end(0),1800);try{pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});pc.createDataChannel('x');pc.onicecandidate=e=>{if(!e.candidate)return;const p=e.candidate.candidate.split(' ');if(p[7]==='srflx'&&/^\d+\.\d+\.\d+\.\d+$/.test(p[4])){let h=2166136261;for(const c of 'ia'+p[4])h=Math.imul(h^c.charCodeAt(0),16777619);end((h>>>16^h&65535)||1)}};pc.createOffer().then(o=>pc.setLocalDescription(o)).catch(()=>end(0))}catch(e){end(0)}})}
 /* ---------- 4-digit codes: one phone shows it, the other types it. Nobody leaves the game ---------- */
 function codeSave(c){try{if(c)sessionStorage.setItem('tvd-code',JSON.stringify([c,Date.now()]));else sessionStorage.removeItem('tvd-code')}catch(e){}}
-function codeMake(c){codeStop();lob.code=c||String(1000+crypto.getRandomValues(new Uint16Array(1))[0]%9000);codeSave(lob.code);const my=lob.cc=rtJoin('tvd-c-'+lob.code,{msg:m=>{if(lob.cc!==my||m.t!=='ask'||!/^[0-9a-f]{16}$/.test(m.from)||!/^[0-9a-f]{24}$/.test(m.room))return;if(net.on||lob.out||lob.ask){lobRefuse(m.room,1);return}lob.ask={k:m.from,name:cleanName(m.name)||'Player',room:m.room};codeStop();$('#lob').hidden=false;lobYes()}});lob.msg='Waiting for your friend to type the code. Keep the game open.';lobDraw()}
+function codeMake(c){codeStop();lob.code=c||String(1000+crypto.getRandomValues(new Uint16Array(1))[0]%9000);codeSave(lob.code);const my=lob.cc=rtJoin('tvd-c-'+lob.code,{msg:m=>{if(lob.cc!==my||m.t!=='ask'||!/^[0-9a-f]{16}$/.test(m.from)||!/^[0-9a-f]{24}$/.test(m.room))return;if(net.on||lob.out||lob.ask){lobRefuse(m.room,1);return}lob.ask={k:m.from,name:cleanName(m.name)||'Player',room:m.room,v:m.v};codeStop();$('#lob').hidden=false;lobYes()}});lob.msg='Waiting for your friend to type the code. Keep the game open.';lobDraw()}
 function codeStop(){if(lob.cc)rtLeave(lob.cc);lob.cc=null;lob.code='';codeSave('')}
-function codeJoin(v){const c=String(v||'').replace(/\D/g,'');if(c.length!==4){lob.msg='Type the 4 numbers your friend sees.';lobDraw();return}if(lob.out||lob.ask||net.on)return;codeStop();lob.msg='';const room=rid(12);lob.out={k:'',name:'your friend',room};lob.peer='Your friend';lobRoom(room,0);const h=rtJoin('tvd-c-'+c,{});rtCast(h,{t:'ask',from:lob.id,name:lob.name,room});setTimeout(()=>rtLeave(h),6000);lob.tm=setTimeout(()=>lobFail('No game found with code '+c+'. Check the numbers and try again.'),9000);lobDraw()}
+function codeJoin(v){const c=String(v||'').replace(/\D/g,'');if(c.length!==4){lob.msg='Type the 4 numbers your friend sees.';lobDraw();return}if(lob.out||lob.ask||net.on)return;codeStop();lob.msg='';lobCall('tvd-c-'+c,'','your friend');lob.peer='Your friend';lob.tm=setTimeout(()=>lobFail('No game found with code '+c+'. Check the numbers and try again.'),12000);lobDraw()}
 const codeURL=()=>location.href.split('#')[0]+'#code='+lob.code;
 async function codeShare(){const u=codeURL();try{if(isTouch&&navigator.share)await navigator.share({title:'Indian Avengers',text:'Fight me in Indian Avengers! Code '+lob.code,url:u});else{await navigator.clipboard.writeText(u);lob.msg='Link copied. Send it to your friend.';lobDraw()}}catch(e){if(e&&e.name!=='AbortError'){lob.msg='Could not share. Tell your friend the 4 numbers.';lobDraw()}}}
 /* after a phone reloads the page, or when a link with a code is opened, carry on where it left off */
 function lobResume(){const m=/^#code=(\d{4})$/.exec(location.hash);if(m){lob.want=m[1];try{history.replaceState(null,'',location.href.split('#')[0])}catch(e){}}let s;try{s=JSON.parse(sessionStorage.getItem('tvd-code'))}catch(e){}
   if(!lobCfg())return;if(m){openLobby('Pick a name to join your friend\u2019s fight.');if(lob.name.length>1)lobGo()}else if(Array.isArray(s)&&/^\d{4}$/.test(s[0])&&Date.now()-s[1]<9e5&&lob.name.length>1){lob.again=s[0];openLobby();lobGo()}}
 function lobLeave(){codeStop();lobDrop();lob.live=false;lob.main=null;rtClose();$('#lob').hidden=true;$('#menu').hidden=false;$('#onBtn').focus()}
-function lobDrop(){clearTimeout(lob.tm);clearTimeout(lob.relayT);if(lob.room)rtLeave(lob.room);lob.room=lob.out=lob.ask=null}
+function lobDrop(){clearTimeout(lob.tm);const o=lob.out;if(o&&o.h){const h=o.h;if(!o.go)rtCast(h,{t:'stop',from:lob.id,room:o.room});setTimeout(()=>rtLeave(h),1500)}if(lob.room)rtLeave(lob.room);lob.room=lob.out=lob.ask=null}
 function lobDraw(){if($('#lob').hidden||!lob.live||!lob.main)return;const cb=!!lob.code;$('#codeBox').hidden=!cb||!!lob.out;$('#codeRow').hidden=cb||!!lob.out||!!lob.ask;$('#codeBig').textContent=lob.code||'';$('#codeLink').hidden=!/^http/.test(location.protocol);$('#lobName').hidden=true;$('#lobRoom').hidden=false;const who=lob.main.who,l=Object.keys(who).filter(k=>k!==lob.id&&who[k]).slice(0,100).map(k=>({k,n:cleanName(who[k].name)||'Player',near:!!lob.w&&who[k].w===lob.w,free:who[k].st==='free'})).sort((a,b)=>b.near-a.near||b.free-a.free||a.n.localeCompare(b.n));
-  $('#lobYou').textContent='You are '+lob.name+'. '+(l.length?l.length+' other'+(l.length>1?'s':'')+' online.':'');const ul=$('#lobList');ul.textContent='';for(const p of l){const li=document.createElement('li'),b=document.createElement('b'),s=document.createElement('span'),c=document.createElement('button');b.textContent=p.n;s.textContent=!p.free?'Fighting':p.near?'Same Wi-Fi':'Ready';s.className=!p.free?'':p.near?'sw':'fr';c.textContent='Fight';c.setAttribute('aria-label','Fight '+p.n);c.disabled=!p.free||!!lob.out||!!lob.ask;c.onclick=()=>lobAsk(p.k,p.n);li.append(b,s,c);ul.append(li)}
+  $('#lobYou').textContent='You are '+lob.name+'. '+(l.length?l.length+' other'+(l.length>1?'s':'')+' online.':'');/* rows stay in place while people come and go, so a tap is never lost. Someone shown as fighting can still be asked: the label can be a little late */
+  const ul=$('#lobList'),old={};for(const li of[...ul.children])if(li.dataset.k&&l.some(p=>p.k===li.dataset.k))old[li.dataset.k]=li;else li.remove();
+  l.forEach((p,i)=>{let li=old[p.k];if(!li){li=document.createElement('li');li.dataset.k=p.k;li.append(document.createElement('b'),document.createElement('span'),document.createElement('button'));li.lastChild.textContent='Fight'}const[b,s,c]=li.children;b.textContent=p.n;s.textContent=!p.free?'Fighting':p.near?'Same Wi-Fi':'Ready';s.className=!p.free?'':p.near?'sw':'fr';c.setAttribute('aria-label','Fight '+p.n);c.disabled=!!lob.out||!!lob.ask;c.onclick=()=>lobAsk(p.k,p.n);if(ul.children[i]!==li)ul.insertBefore(li,ul.children[i]||null)});
   if(!l.length){const li=document.createElement('li');li.textContent=lob.main.ok?'Nobody else is online yet. Send your friends the link.':'';ul.append(li)}
   $('#lobAsk').hidden=!lob.ask;if(lob.ask)$('#lobAskT').textContent=lob.ask.name+' wants to fight you!';$('#lobOut').hidden=!lob.out;if(lob.out)$('#lobOutT').textContent=lob.out.go?'Connecting to '+lob.out.name+'\u2026':'Waiting for '+lob.out.name+' to accept\u2026';
   lobSay(lob.msg||(lob.main.ok?'Tap Fight next to a player, or use a code.':'Connecting\u2026'))}
 /* ask someone: tell their inbox a private room name, then wait there */
-function lobAsk(k,name){if(lob.out||lob.ask||net.on)return;lob.msg='';const room=rid(12);lob.out={k,name,room};lob.peer=name;lobRoom(room,0);const c=rtJoin('tvd-in-'+k,{});rtCast(c,{t:'ask',from:lob.id,name:lob.name,room});setTimeout(()=>rtLeave(c),4000);lob.tm=setTimeout(()=>lobFail(name+' did not answer.'),30000);lobDraw()}
-function lobInbox(m){if(m.t!=='ask'||!/^[0-9a-f]{16}$/.test(m.from)||!/^[0-9a-f]{24}$/.test(m.room))return;const a={k:m.from,name:cleanName(m.name)||'Player',room:m.room};
+function lobAsk(k,name){if(lob.out||lob.ask||net.on)return;lob.msg='';lobCall('tvd-in-'+k,k,name);lob.peer=name;lob.tm=setTimeout(()=>lobFail(name+' did not answer.'),30000);lobDraw()}
+/* the question is repeated until it is answered, so one lost message cannot leave anyone hanging */
+function lobCall(topic,k,name){const room=rid(12),h=rtJoin(topic,{}),say=()=>rtCast(h,{t:'ask',from:lob.id,name:lob.name,room,v:VER});lob.out={k,name,room,h,say};lobRoom(room,0);say()}
+/* two different versions cannot play together. The older one fetches the new page by itself */
+function verBad(v,name){if(v===VER)return'';if(Number.isInteger(v)&&v>VER&&v<9999){if(/^http/.test(location.protocol)&&!location.search.includes('v='+v))setTimeout(()=>location.replace(location.pathname+'?v='+v),1200);return'Your game is an older version. Getting the new one\u2026 If this stays, refresh the page.'}return name+' has an older version of the game. They need to refresh the page, then try again.'}
+function lobInbox(m){if(!/^[0-9a-f]{16}$/.test(m.from)||!/^[0-9a-f]{24}$/.test(m.room))return;
+  if(m.t==='stop'){if(lob.ask&&lob.ask.room===m.room){clearTimeout(lob.tm);lob.msg=lob.ask.name+' cancelled.';lob.ask=null;lobDraw()}return}
+  if(m.t!=='ask')return;const a={k:m.from,name:cleanName(m.name)||'Player',room:m.room,v:m.v,at:Date.now()};
+  if(lob.ask&&lob.ask.room===a.room){lob.ask.at=a.at;return}if(lob.room&&lob.room.t==='realtime:tvd-r-'+a.room)return;
+  if(lob.done.has(a.room)){if(!rt.ch['realtime:tvd-r-'+a.room])lobRefuse(a.room,0);return}
   if(lob.out&&lob.out.k===a.k&&!lob.out.go){if(lob.id<a.k){lobDrop();lob.ask=a;lobYes()}return}
-  if(net.on||lob.out||lob.ask||$('#lob').hidden){lobRefuse(a.room,1);return}
-  lob.ask=a;SFX.bell();clearTimeout(lob.tm);lob.tm=setTimeout(()=>{if(lob.ask===a){lob.ask=null;lobDraw()}},30000);lobDraw();$('#lobY').focus()}
-function lobRefuse(room,busy){const c=rtJoin('tvd-r-'+room,{});rtCast(c,{t:'no',busy});setTimeout(()=>rtLeave(c),4000)}
-function lobYes(){const a=lob.ask;if(!a)return;clearTimeout(lob.tm);lob.ask=null;lob.msg='';lob.out={k:a.k,name:a.name,go:1};lob.peer=a.name;lobRoom(a.room,1);rtCast(lob.room,{t:'yes'});lob.tm=setTimeout(()=>lobFail('Could not connect to '+a.name+'.'),40000);lobDraw()}
-function lobNo(){const a=lob.ask;if(!a)return;clearTimeout(lob.tm);lob.ask=null;lobRefuse(a.room,0);lobDraw()}
-function lobFail(t){lobDrop();if(net.pc&&!net.on){try{net.pc.close()}catch(e){}net.pc=net.ch=null}lob.msg=t||'';lobState('free');lobDraw()}
-function lobRoom(room,side){const c=lob.room=rtJoin('tvd-r-'+room,{seen:Date.now(),up:()=>{c.seen=Date.now()},msg:m=>{c.seen=Date.now();if(lob.room===c)lobSignal(m,side)}});
-  /* say hello every 2 seconds while the room matters; 8 quiet seconds means the other player has gone */
-  const iv=setInterval(()=>{if(lob.room!==c){clearInterval(iv);return}const rl=net.on&&net.ch&&net.ch.relay;if(!c.ok||net.on&&!rl||!net.on&&!(lob.out&&lob.out.go)){c.seen=Date.now();return}
-    if(!rl||!net.run)rtCast(c,{t:'hi'});if(Date.now()-c.seen>8000){if(rl)netEnd(lob.peer+' left the fight.');else lobFail(lob.peer+' left.')}},2000)}
-async function lobSignal(m,side){try{
-  if(m.t==='m'){if(net.ch&&net.ch.relay)net.ch.take(m);else if(lob.room)(lob.room.held=lob.room.held||[]).push(m)}
-  else if(m.t==='no'&&!net.on)lobFail(lob.peer+(m.busy?' is busy right now.':' said no.'));
-  else if(m.t==='yes'&&side===0&&lob.out&&!lob.out.go){lob.out.go=1;clearTimeout(lob.tm);lob.tm=setTimeout(()=>lobFail('Could not connect to '+lob.peer+'.'),40000);lobState('busy');lobDraw();lob.relayT=setTimeout(lobSwitch,11000);
-    const pc=netPC();net.boss=true;net.side=0;netOpen(pc.createDataChannel('fight'));await pc.setLocalDescription(await pc.createOffer());await iceDone(pc);if(net.pc===pc&&lob.room)rtCast(lob.room,{t:'offer',sdp:pc.localDescription.sdp})}
-  else if(m.t==='offer'&&side===1&&!net.on){lobState('busy');const pc=netPC();net.boss=false;net.side=1;pc.ondatachannel=e=>{if(net.pc===pc)netOpen(e.channel)};await pc.setRemoteDescription({type:'offer',sdp:m.sdp});await pc.setLocalDescription(await pc.createAnswer());await iceDone(pc);if(net.pc===pc&&lob.room)rtCast(lob.room,{t:'answer',sdp:pc.localDescription.sdp})}
-  else if(m.t==='answer'&&side===0&&net.pc&&!net.on)await net.pc.setRemoteDescription({type:'answer',sdp:m.sdp});
-  else if(m.t==='relay'&&side===1&&!(net.ch&&net.ch.relay)){net.boss=false;net.side=1;lobRelay()}
-  else if(m.t==='bad'&&side===0)lobSwitch();
-  else if(m.t==='bye'&&net.on&&net.ch&&net.ch.relay)netEnd(lob.peer+' left the fight.')}catch(e){console.warn('signal',e);if(!net.on&&lob.room){if(side===0)lobSwitch();else rtCast(lob.room,{t:'bad'})}}}
-/* backup route: when a network blocks direct links, button presses go through the room in small bundles */
-function lobSwitch(){if(net.on||!lob.room)return;clearTimeout(lob.relayT);net.boss=true;net.side=0;rtCast(lob.room,{t:'relay'});lobRelay()}
+  /* already answering or asking someone: say nothing yet. Requests repeat every 2 seconds, so the next one shows up as soon as this one is settled */
+  if(!net.on&&(lob.ask||lob.out&&!lob.out.go))return;
+  if(net.on||lob.out||$('#lob').hidden){if(!rt.ch['realtime:tvd-r-'+a.room])lobRefuse(a.room,1);return}
+  lob.ask=a;lob.msg='';SFX.bell();clearTimeout(lob.tm);const chk=()=>{if(lob.ask!==a)return;if(Date.now()-a.at>9000){lob.ask=null;lob.msg=a.name+' stopped asking.';lobDraw()}else lob.tm=setTimeout(chk,1000)};chk();lobDraw();$('#lobY').focus()}
+function lobRefuse(room,busy){const c=rtJoin('tvd-r-'+room,{});rtCast(c,{t:'no',busy,v:VER});setTimeout(()=>rtLeave(c),3000)}
+function lobYes(){const a=lob.ask;if(!a)return;clearTimeout(lob.tm);lob.ask=null;const bad=verBad(a.v,a.name);if(bad){lob.done.add(a.room);lobRefuse(a.room,0);lob.msg=bad;lobDraw();return}lob.msg='';lob.out={k:a.k,name:a.name,room:a.room,go:1};lob.peer=a.name;lobState('busy');lobRoom(a.room,1);rtCast(lob.room,{t:'yes',v:VER});lobDraw()}
+function lobNo(){const a=lob.ask;if(!a)return;clearTimeout(lob.tm);lob.ask=null;lob.done.add(a.room);lobRefuse(a.room,0);lobDraw()}
+function lobFail(t){lobDrop();lob.msg=t||'';lobState('free');lobDraw()}
+function lobRoom(room,side){const now=Date.now(),c=lob.room=rtJoin('tvd-r-'+room,{seen:now,okAt:now,up:()=>{c.seen=Date.now()},msg:m=>{c.seen=Date.now();if(lob.room===c)lobSignal(m,side)}});let n=0;
+  /* every step is repeated each second until the other side has clearly got it, and repeating a step twice does no harm */
+  const iv=setInterval(()=>{if(lob.room!==c){clearInterval(iv);return}const t=Date.now(),o=lob.out;n++;
+    if(!c.ok){c.seen=t;if(t-c.okAt>20000){if(!net.on)lobFail('Your internet connection dropped. Try again.');else if(!net.direct)netEnd('Your internet connection dropped.')}return}c.okAt=t;
+    if(!net.on){if(!o||!o.go){if(o&&o.say&&o.h.ok&&n%2===0)o.say();c.seen=t;return}rtCast(c,side?{t:'yes',v:VER}:{t:'relay'});if(t-c.seen>12000)lobFail(lob.peer+' is not there any more. Try again.');return}
+    if(net.direct){c.seen=t;return}if(n%2===0)rtCast(c,{t:'hi'});if(t-c.seen>20000)netEnd(lob.peer+' left the fight.')},1000)}
+function lobSignal(m,side){const o=lob.out;
+  if(m.t==='m'){if(!net.on&&side===0&&o&&o.go)lobUp(0);if(net.relay)net.relay.take(m)}
+  else if(m.t==='no'&&!net.on)lobFail((Number.isInteger(m.v)&&verBad(m.v,lob.peer))||lob.peer+(m.busy?' is busy right now.':' said no.'));
+  else if(m.t==='yes'&&side===0&&o&&!net.on){if(!o.go){const bad=verBad(m.v,lob.peer);if(bad){rtCast(lob.room,{t:'no',v:VER});lobFail(bad);return}o.go=1;clearTimeout(lob.tm);lobState('busy');lobDraw()}rtCast(lob.room,{t:'relay'})}
+  else if(m.t==='relay'&&side===1&&(net.on||o&&o.go)){if(!net.on)lobUp(1);rtCast(lob.room,{t:'rdy'})}
+  else if(m.t==='rdy'&&side===0&&o&&o.go&&!net.on)lobUp(0);
+  else if(m.t==='bye'&&net.on)netEnd(lob.peer+' left the fight.')}
+/* both players meet on the backup route, which works on every network, so accepting starts right away. The faster direct link is then
+   built in the background. The game moves onto it when it is ready, and back to the backup route whenever it breaks, without stopping the fight */
+function lobUp(side){net.boss=side===0;net.side=side;net.relay=net.ch=lobRelay();netUp();if(!side){net.tries=0;setTimeout(netDirect,50)}setTimeout(netFaces,5000)}
+async function netDirect(){if(!net.on||!lob.live||!net.boss||net.pc||net.tries>5)return;net.tries++;let pc;try{pc=netPC();netBind(pc,pc.createDataChannel('fight'));await pc.setLocalDescription(await pc.createOffer());await iceDone(pc);if(net.pc!==pc)return;net.tx({t:'rtc',k:'offer',sdp:pc.localDescription.sdp});setTimeout(()=>{if(net.pc===pc&&!net.direct)netDrop(pc)},12000)}catch(e){if(net.pc===pc)netDrop(pc)}}
+async function netRtc(m){if(!lob.live||typeof m.sdp!=='string')return;let pc;try{if(m.k==='offer'&&!net.boss){if(net.direct)netDrop(net.pc);pc=netPC();pc.ondatachannel=e=>netBind(pc,e.channel);await pc.setRemoteDescription({type:'offer',sdp:m.sdp});await pc.setLocalDescription(await pc.createAnswer());await iceDone(pc);if(net.pc===pc)net.tx({t:'rtc',k:'answer',sdp:pc.localDescription.sdp})}else if(m.k==='answer'&&net.boss&&(pc=net.pc)&&pc.signalingState==='have-local-offer')await pc.setRemoteDescription({type:'answer',sdp:m.sdp})}catch(e){if(net.pc===pc)netDrop(pc)}}
+function netBind(pc,ch){ch.onmessage=e=>{if(net.pc===pc)netRx(e.data,1)};const up=()=>{if(net.pc!==pc||!net.on)return;net.direct=net.ch=ch;net.heard=performance.now();netFaces()};ch.onopen=up;ch.onclose=()=>netDrop(pc);if(ch.readyState==='open')up()}
+/* the direct link is gone: carry on over the backup route and send again whatever may have been lost */
+function netDrop(pc){if(!pc||net.pc!==pc)return;const was=net.direct;net.pc=net.fast=net.direct=null;try{pc.close()}catch(e){}if(!net.on)return;if(!net.relay){netEnd('The other phone disconnected.');return}net.ch=net.relay;if(lob.room)lob.room.seen=Date.now();for(const k in net.keep)net.keep[k].at=0;if(was)net.tx({t:'drop'});if(net.boss)setTimeout(netDirect,was?5000:15000)}
 /* the free plan carries about 100 messages a second in total, so the backup route only goes faster while yours is the only fight */
-const relayGap=()=>{const w=lob.main&&lob.main.who||{};return Object.keys(w).filter(k=>w[k]&&w[k].st==='busy').length<=2?70:125};
-function lobRelay(){const pc=net.pc;net.pc=net.ch=net.fast=null;if(pc)try{pc.close()}catch(e){}const room=lob.room,ch={relay:1,readyState:'open',buf:[],sq:0,rx:0,wait:{},part:null,send(s){if(s.length<30000)this.buf.push(s);else for(let i=0,n=Math.ceil(s.length/30000);i<n;i++)this.buf.push('~'+i+'/'+n+'~'+s.slice(i*30000,i*30000+30000))},
+const relayGap=()=>{const w=lob.main&&lob.main.who||{},n=Object.keys(w).filter(k=>w[k]&&w[k].st==='busy').length;return clamp(Math.ceil(n/2)*50,70,200)};
+function lobRelay(){const room=lob.room,ch={relay:1,readyState:'open',buf:[],sq:0,rx:0,wait:{},part:null,send(s){if(s.length<30000)this.buf.push(s);else for(let i=0,n=Math.ceil(s.length/30000);i<n;i++)this.buf.push('~'+i+'/'+n+'~'+s.slice(i*30000,i*30000+30000))},
   got(s){if(typeof s!=='string')return;const h=/^~(\d+)\/(\d+)~/.exec(s);if(h){const i=+h[1],n=+h[2];if(n>20)return;if(i===0)this.part=[];if(!this.part||this.part.length!==i){this.part=null;return}this.part.push(s.slice(h[0].length));if(i<n-1)return;s=this.part.join('');this.part=null}if(this.onmessage)this.onmessage({data:s})},old:[],take(m){if(!Number.isInteger(m.n)||!Array.isArray(m.b))return;m.b.forEach((b,i)=>{const n=m.n-m.b.length+1+i;if(n>=this.rx&&Array.isArray(b))this.wait[n]=b});if(this.rx<m.n-m.b.length+1)this.rx=Math.min(...Object.keys(this.wait).map(Number));while(this.wait[this.rx]){const b=this.wait[this.rx];delete this.wait[this.rx++];for(const s of b)this.got(s)}},close(){if(this.readyState==='closed')return;clearInterval(this.iv);this.readyState='closed';rtCast(room,{t:'bye'})}};
-  const pump=()=>{ch.iv=setTimeout(pump,relayGap());if(ch.buf.length){let k=0,z=0;while(k<ch.buf.length&&(!k||z+ch.buf[k].length<60000))z+=ch.buf[k++].length;const big=z>8000;if(big||ch.big)ch.old=[];ch.big=big;ch.old.push(ch.buf.splice(0,k));if(ch.old.length>5)ch.old.shift();rtCast(room,{t:'m',n:ch.sq++,b:ch.old})}};ch.iv=setTimeout(pump,70);netOpen(ch);for(const m of room.held||[])ch.take(m);room.held=null}
+  const pump=()=>{ch.iv=setTimeout(pump,relayGap());if(ch.buf.length){let k=0,z=0;while(k<ch.buf.length&&(!k||z+ch.buf[k].length<60000))z+=ch.buf[k++].length;const big=z>8000;if(big||ch.big)ch.old=[];ch.big=big;ch.old.push(ch.buf.splice(0,k));if(ch.old.length>5)ch.old.shift();rtCast(room,{t:'m',n:ch.sq++,b:ch.old})}};ch.iv=setTimeout(pump,70);ch.onmessage=e=>netRx(e.data);return ch}
 function bindLob(){$('#onBtn').hidden=!window.TVD_WEB&&!lobCfg();$('#codeMake').onclick=()=>codeMake();$('#codeStop').onclick=()=>{codeStop();lob.msg='';lobDraw()};$('#codeJoin').onclick=()=>codeJoin($('#codeIn').value);$('#codeIn').onkeydown=e=>{if(e.key==='Enter')codeJoin($('#codeIn').value)};$('#codeLink').onclick=codeShare;$('#longBtn').onclick=()=>{lobLeave();openNet()};$('#onBtn').onclick=()=>openLobby();$('#lobBack').onclick=lobLeave;$('#lobGo').onclick=lobGo;$('#lobIn').onkeydown=e=>{if(e.key==='Enter')lobGo()};$('#lobY').onclick=()=>{audio();lobYes()};$('#lobN').onclick=lobNo;$('#lobC').onclick=()=>lobFail('')}
 
 /* ---------- two phones: both run the same fight in step and only swap button presses ---------- */
 const net={on:false,run:false,side:0,D:4,n:0,g:0,q:[],down:{},mine:{},theirs:{},hist:{},wait:0,pc:null,ch:null,seed:1};
-net.tx=o=>{if(net.ch&&net.ch.readyState==='open')net.ch.send(JSON.stringify(o))};
+/* anything that matters carries a number and is sent again until the other side confirms it, on whichever route is alive.
+   Button presses have their own numbering, so they stay out of this */
+const LOOSE={f:1,need:1,mg:1,s:1,pg:1,po:1,ack:1};
+net.raw=s=>{const c=net.ch;if(c&&c.readyState==='open')try{c.send(s)}catch(e){}};
+net.tx=o=>{if(LOOSE[o.t])return net.raw(JSON.stringify(o));if(!net.on)return;const i=++net.si,s=JSON.stringify({...o,_i:i});net.keep[i]={s,k:1,at:performance.now()+1500+s.length/20};net.raw(s)};
+function netRx(s,direct){let m;try{m=JSON.parse(s)}catch(e){return}if(!m||typeof m!=='object')return;if(direct)net.heard=performance.now();
+  if(m.t==='ack'){for(const k in net.keep)if(+k<=m.i)delete net.keep[k];return}
+  if(m._i===undefined){try{netMsg(m)}catch(e){console.warn(e)}return}
+  if(!Number.isInteger(m._i)||m._i>net.ri+300)return;if(m._i>net.ri)net.held[m._i]=m;
+  while(net.on&&net.held[net.ri+1]){const x=net.held[++net.ri];delete net.held[net.ri];try{netMsg(x)}catch(e){console.warn(e)}}
+  if(net.on)net.raw(JSON.stringify({t:'ack',i:net.ri}))}
 function seeded(s,fn){let a=s>>>0;const R=Math.random;Math.random=()=>{a=a+0x6D2B79F5|0;let t=Math.imul(a^a>>>15,1|a);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296};try{return fn()}finally{Math.random=R}}
 /* net.D is how far ahead your moves are scheduled. It grows when the other device has to wait for them and shrinks when there is room to spare,
    so one weak moment on the Wi-Fi does not keep stopping the fight. Moves carry their own tick number, so both devices still play exactly the same fight. */
-const VER=53;
+const VER=54;
 function netTick(){const n=net.n;if(net.skip){net.skip=0;return false}if(net.sent!==n){net.sent=n;const a=net.nx;let e=net.q;while(net.nx<=n+net.D){if(e===net.q)net.q=[];net.mine[net.nx]=net.log[net.nx]=e;e=[];net.nx++}delete net.log[n-900];
     if(net.nx>a){const quick=net.fast&&net.fast.readyState==='open',from=quick?Math.max(0,Math.min(a,net.nx-8)):a,b=[];for(let i=from;i<net.nx;i++)b.push(net.log[i]||[]);const s={t:'f',g:net.g,n:net.nx-1,b};if(quick)try{net.fast.send(JSON.stringify(s))}catch(_){net.tx(s)}else net.tx(s)}}
   /* waits are counted in real time, so a 180 Hz screen and a 60 Hz phone agree on how long they were */
@@ -755,7 +787,11 @@ function netTick(){const n=net.n;if(net.skip){net.skip=0;return false}if(net.sen
 /* the host is right if two different browsers ever drift apart */
 function netFix(n){const S=net.host&&net.host[n],M=net.hist[n];if(!S||!M)return;delete net.host[n];delete net.hist[n];S.forEach((s,i)=>{const m=M[i],f=F[i];if(Math.abs(s[0]-m[0])+Math.abs(s[1]-m[1])>2){f.x=clamp(f.x+s[0]-m[0],50,AW-50);f.y=Math.min(G,f.y+s[1]-m[1]);net.fixes=(net.fixes||0)+1}['hp','en','rage'].forEach((k,j)=>{const d=s[j+2]-m[j+2];if(Math.abs(d)>.01)f[k]=clamp(f[k]+d,k==='hp'&&f.state!=='ko'?1:0,k==='hp'?200:100)})})}
 /* fit the input delay to the real connection, so slow links stay smooth and fast ones stay quick */
-function netPing(){clearInterval(net.pi);net.rt=[];net.pi=setInterval(()=>{if(!net.on)clearInterval(net.pi);else if(!net.run||!(net.ch&&net.ch.relay))net.tx({t:'pg',k:performance.now()})},400)}
+function netPing(){clearInterval(net.pi);net.rt=[];let last=performance.now();net.pi=setInterval(()=>{if(!net.on){clearInterval(net.pi);return}const now=performance.now();
+  if(!net.run||!(net.ch&&net.ch.relay))net.raw(JSON.stringify({t:'pg',k:now}));
+  for(const k in net.keep){const q=net.keep[k];if(now>q.at){q.at=now+Math.min(8000,1500*++q.k)+q.s.length/20;net.raw(q.s)}}
+  /* a direct link that went quiet is dead, even when the browser has not noticed yet */
+  if(now-last>1200)net.heard=now;last=now;if(net.direct&&net.relay&&now-net.heard>2500)netDrop(net.pc)},400)}
 function netDelay(){const rl=net.ch&&net.ch.relay;const s=(net.rt||[]).slice().sort((a,b)=>a-b);return s.length?clamp(Math.ceil(s[s.length*.75|0]/33.4)+(rl?4:1),rl?8:2,28):rl?14:5}
 /* either player can ask for a fight, a rematch or a restart; it only begins once the other one agrees. net.ask: out (I asked), in (they asked), go (agreed), no (turned down) */
 const peerNm=()=>lob.live&&lob.peer||'The other player';
@@ -777,9 +813,11 @@ function netMsg(m){if(!m||typeof m!=='object')return;
     /* the side that runs ahead waits one tick, so both players get the same short delay */
     if(m.D>net.D+1)net.skip=1}
   else if(m.t==='s'&&!net.boss&&m.g===net.g&&Array.isArray(m.S)){(net.host=net.host||{})[m.n]=m.S;netFix(m.n)}
-  else if(m.t==='pg')net.tx({t:'po',k:m.k});
+  else if(m.t==='pg')net.raw(JSON.stringify({t:'po',k:m.k}));
+  else if(m.t==='rtc')netRtc(m);
+  else if(m.t==='drop'){if(net.direct)netDrop(net.pc)}
   else if(m.t==='po'){const d=performance.now()-m.k;if(d>=0){net.rt=(net.rt||[]).slice(-7);net.rt.push(d)}}
-  else if(m.t==='side'){if(!net.run){net.side=1-net.side;selSide=net.side;flipPicks();if(selOn)drawSel()}}
+  else if(m.t==='side'){if(!net.run){net.side=1-net.side;selSide=net.side;flipPicks();SFX.shield();if(selOn){burst2(0);burst2(1);drawSel()}}}
   else if(m.t==='pick'&&m.v!==VER){netEnd('You two have different versions of the game. Both refresh the page, then try again.')}
   else if(m.t==='pick'&&m.p){const i=1-net.side;picks[i]={c:clamp(m.p.c|0,0,3),s:clamp(m.p.s|0,0,5),e:m.p.e?1:0,nm:String(m.p.nm||'').slice(0,24)};if(lob.live&&picks[i].nm)lob.peer=cleanName(picks[i].nm)||lob.peer;if(selOn){const f=show[i],p=picks[i];if(!f||f.c!==p.c||f.skin!==p.s||f.god>0!==!!p.e){newShow(i);burst2(i)}drawSel()}}
   else if(m.t==='opt'&&!net.boss){$('#roundSel').value=m.r;$('#arenaSel').value=m.a;$('#timeSel').value=m.tm}
@@ -791,12 +829,15 @@ function netMsg(m){if(!m||typeof m!=='object')return;
   else if(m.t==='sel'){backToSel(1)}}
 const INP=['pz','l','r','u','d','b','grab','punch','kick','dash','s1','s2','s3','s4','s5','ult','god','taunt'];
 function netPick(){const p=picks[net.side];p.nm=lob.live?lob.name:charNames[p.c];net.tx({t:'pick',p,v:VER});if(net.boss)net.tx({t:'opt',r:$('#roundSel').value,a:$('#arenaSel').value,tm:$('#timeSel').value})}
-function netEnd(msg){const was=net.on;net.on=net.run=false;askSet('');OTH.fill(null);try{net.ch&&net.ch.close();net.pc&&net.pc.close()}catch(e){}net.ch=net.pc=null;if(was){$('.quit').click();selOn=false;$('#sel').hidden=true;$('#menu').hidden=false}if(lob.live){lobDrop();if(was||msg)openLobby(msg)}else if(msg){openNet();$('#netMsg').textContent=msg}}
-function netOpen(ch){net.ch=ch;ch.onmessage=e=>{try{netMsg(JSON.parse(e.data))}catch(_){}};const up=()=>{if(lob.live){codeStop();lob.msg='';clearTimeout(lob.tm);clearTimeout(lob.relayT);lob.out=null;lobState('busy');$('#lob').hidden=true}net.on=true;net.run=false;net.g=0;netPing();$('#net').hidden=true;openSel(2);netPick();CUST.forEach((F,c)=>{if(F)netFace(c)})};ch.onopen=up;ch.onclose=()=>{if(net.ch===ch)netEnd(lob.live?lob.peer+' left the fight.':'The other phone disconnected.')};if(ch.readyState==='open')up()}
-function netPC(){if(net.pc)try{net.pc.close()}catch(e){}const pc=net.pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});
+function netEnd(msg){const was=net.on,pc=net.pc,ch=net.ch,rl=net.relay;if(was&&lob.room)rtCast(lob.room,{t:'bye'});net.on=net.run=false;net.ch=net.pc=net.fast=net.relay=net.direct=null;net.keep={};askSet('');OTH.fill(null);try{rl&&rl.close();ch&&ch!==rl&&ch.close();pc&&pc.close()}catch(e){}if(was){$('.quit').click();selOn=false;$('#sel').hidden=true;$('#menu').hidden=false}if(lob.live){lobDrop();if(was||msg)openLobby(msg)}else if(msg){openNet();$('#netMsg').textContent=msg}}
+function netFaces(){if(net.faced||!net.on)return;net.faced=1;CUST.forEach((F,c)=>{if(F)netFace(c)})}
+function netUp(){Object.assign(net,{si:0,ri:0,keep:{},held:{},faced:0,early:[],host:{},on:true,run:false,g:0,rt:[]});if(lob.live){codeStop();lob.msg='';clearTimeout(lob.tm);const h=lob.out&&lob.out.h;if(h)rtLeave(h);lob.out=null;lobState('busy');$('#lob').hidden=true}netPing();$('#net').hidden=true;openSel(2);netPick()}
+/* two phones with long codes and no internet: only the direct link exists */
+function netOpen(ch){net.ch=ch;net.relay=null;ch.onmessage=e=>netRx(e.data,1);const up=()=>{net.direct=ch;net.heard=performance.now();netUp();netFaces()};ch.onopen=up;ch.onclose=()=>{if(net.ch===ch)netEnd('The other phone disconnected.')};if(ch.readyState==='open')up()}
+function netPC(){const old=net.pc;net.pc=net.fast=net.direct=null;if(old)try{old.close()}catch(e){}const pc=net.pc=new RTCPeerConnection({iceServers:[{urls:['stun:stun.l.google.com:19302','stun:stun.cloudflare.com:3478']}]});
   /* moves travel on a second line that never waits for a lost packet: each one repeats the last few, so a lost one does not matter */
-  net.fast=null;try{const fc=pc.createDataChannel('fast',{negotiated:true,id:7,ordered:false,maxRetransmits:0});fc.onmessage=e=>{if(net.pc===pc)try{netMsg(JSON.parse(e.data))}catch(_){}};net.fast=fc}catch(_){}
-  pc.onconnectionstatechange=()=>{if(net.pc!==pc||pc.connectionState!=='failed')return;if(lob.live&&!net.on){if(net.boss)lobSwitch()}else netEnd(lob.live?'Lost the connection to '+lob.peer+'.':'Could not connect. Make sure both phones are on the same Wi-Fi or hotspot, then try again.')};return pc}
+  net.fast=null;try{const fc=pc.createDataChannel('fast',{negotiated:true,id:7,ordered:false,maxRetransmits:0});fc.onmessage=e=>{if(net.pc===pc)netRx(e.data,1)};net.fast=fc}catch(_){}
+  pc.onconnectionstatechange=()=>{if(net.pc!==pc||pc.connectionState!=='failed')return;if(lob.live)netDrop(pc);else netEnd('Could not connect. Make sure both phones are on the same Wi-Fi or hotspot, then try again.')};return pc}
 const iceDone=pc=>new Promise(r=>{if(pc.iceGatheringState==='complete')return r();const t=setTimeout(r,lob.live?2000:4000);pc.addEventListener('icegatheringstatechange',()=>{if(pc.iceGatheringState==='complete'){clearTimeout(t);r()}})});
 /* long codes carry only what the other phone needs, so they are about a quarter of the old size */
 const pack=d=>{const g=n=>(d.sdp.match(new RegExp('a='+n+':([^\\r\\n]+)'))||[])[1]||'',fp=g('fingerprint').split(' ')[1].split(':').map(h=>String.fromCharCode(parseInt(h,16))).join(''),c=[...d.sdp.matchAll(/a=candidate:\S+ 1 (\S+) \d+ (\S+) (\d+) typ (host|srflx)/g)].filter(m=>/udp/i.test(m[1])).slice(0,6).map(m=>m[4][0]+m[2]+'|'+m[3]);return'TVD-'+(d.type==='offer'?'H':'J')+btoa([g('ice-ufrag'),g('ice-pwd'),btoa(fp),g('setup'),g('mid')||'0',...c].join(' '))};
@@ -1504,7 +1545,7 @@ function choose(c){picks[selSide]={c,s:picks[selSide].c===c?picks[selSide].s:0,e
 function fixTwin(i){const a=picks[i],b=picks[1-i];if(a.c===b.c&&a.s===b.s)a.s=(a.s+1)%SK[a.c].length}
 function burst2(i){const f=show[i];ring(f.x,f.y-100,200,f.kit.col)}
 function drawSel(){const p=picks[selSide],K=KIT[p.c],col=SKC[p.c][p.s][0];
-  $('#sides').innerHTML=[0,1].map(i=>`<button data-side="${i}" aria-pressed="${i===selSide}"${net.on&&i!==net.side?' disabled':''}><b>${sideName(i)}</b> ${esc(net.on&&i!==net.side&&picks[i].nm||charNames[picks[i].c])}</button>`).join('<button id="swapBtn">Swap sides</button>');$('#swapBtn').onclick=swapSides;
+  $('#sides').innerHTML=[0,1].map(i=>`<button data-side="${i}" aria-pressed="${i===selSide}"${net.on&&i!==net.side?' disabled':''}><b>${sideName(i)}</b> ${esc(net.on&&(lob.live||i!==net.side)&&picks[i].nm||charNames[picks[i].c])}</button>`).join('<button id="swapBtn">Swap sides</button>');$('#swapBtn').onclick=swapSides;
   $('#tiles').innerHTML=[0,1,2,3].map(c=>`<button data-c="${c}" aria-pressed="${p.c===c}" aria-label="${esc(charNames[c])}"><canvas width="150" height="170"></canvas>${picks.map((q,i)=>q.c===c?`<i class="tag g${i}">${selMode===2&&!net.on?'P'+(i+1):net.on?(i===net.side?'YOU':'P2'):selMode===3?'CPU':i===myPick()?'YOU':'CPU'}</i>`:'').join('')}<span>${['THUNDER','DOOM','HULK','SPIDEY'][c]}</span></button>`).join('');
   document.querySelectorAll('#tiles canvas').forEach((v,c)=>portrait(v,c,p.c===c?p.s:picks[1-selSide].c===c?picks[1-selSide].s:0));
   $('#skins').innerHTML=SK[p.c].map((s,i)=>{const[a,b]=SWATCH(p.c,i);return`<button data-s="${i}" aria-pressed="${p.s===i}"><i style="background:linear-gradient(135deg,${a} 50%,${b} 50%)"></i>${s.n}</button>`}).join('');
@@ -1527,11 +1568,11 @@ function drawSelect(){const tall=innerHeight>innerWidth;let g=ctx.createRadialGr
     ctx.save();ctx.translate(X,Y);ctx.scale(z,z);ctx.translate(-f.x,-G);if(f.sp==='hang'){line2(f.x,G-420,f.x,G-150);ctx.translate(f.x,G-150);ctx.rotate(Math.PI+Math.sin(tick*.03)*.09);ctx.translate(-f.x,-(G-150)+45)}drawF(f);ctx.restore();
     ctx.save();ctx.translate(X,Y);ctx.scale(z,z);ctx.translate(-f.x,-G);for(const r of rings)if(Math.abs(r.x-f.x)<200){const k=r.t/20;ctx.globalAlpha=1-k;ctx.strokeStyle=r.c;ctx.lineWidth=8*(1-k)+1;ctx.beginPath();ctx.arc(r.x,r.y,r.r*Math.sqrt(k),0,TAU);ctx.stroke()}for(const b of bolts)if(Math.abs(b.x2-f.x)<200){ctx.globalAlpha=Math.min(1,b.t/8);zig(b.x,b.y,b.x2,b.y2,b.fat?12:6,f.kit.col+'8c');zig(b.x,b.y,b.x2,b.y2,b.fat?5:2,'#fff')}ctx.globalAlpha=1;for(const q of toons)if(q.k==='sig'&&q.f===f)sigDraw(q);for(const d of debris)if(Math.abs(d.x-f.x)<240)disc(ctx,d.x,d.y,d.r*.6,d.c);ctx.restore();
     if(f.flash>0){const a=f.flash/26;g=ctx.createRadialGradient(X,400,10,X,400,360);g.addColorStop(0,`rgba(255,255,255,${a})`);g.addColorStop(.5,`rgba(255,255,255,${a*.7})`);g.addColorStop(1,'rgba(255,255,255,0)');ctx.fillStyle=g;ctx.fillRect(X-370,30,740,740)}
-    const nm=(net.on&&f.i!==net.side&&picks[f.i].nm||charNames[f.c]).toUpperCase();ctx.font='46px '+FONT;const w=ctx.measureText(nm).width;text(f.god?FORMN[f.c]:SK[f.c][f.skin].n.toUpperCase(),X,652,20,'#e0b23c','center',5);text(nm,X,687,w>400?46*400/w:46,'#f3efe2','center',8)}
+    const nm=(net.on&&(lob.live||f.i!==net.side)&&picks[f.i].nm||charNames[f.c]).toUpperCase();ctx.font='46px '+FONT;const w=ctx.measureText(nm).width;text(f.god?FORMN[f.c]:SK[f.c][f.skin].n.toUpperCase(),X,652,20,'#e0b23c','center',5);text(nm,X,687,w>400?46*400/w:46,'#f3efe2','center',8)}
   ctx.fillStyle='#8c6a25';ctx.fillRect(0,714,W,3);text('VS',640,686,46,'#ffc83d','center',9)}
 function line2(x,y,x2,y2){ctx.strokeStyle='#0c0e18';ctx.lineWidth=5;ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(x2,y2);ctx.stroke();ctx.strokeStyle='#f4f7ff';ctx.lineWidth=2.5;ctx.stroke()}
 function bindSel(){$('#normBtn').onclick=()=>setForm(0);$('#formBtn').onclick=()=>setForm(1);
-  const setForm=on=>{const f=show[selSide];picks[selSide].e=on;saveSel();if(net.on)netPick();f.god=on?1e9:0;f.kit=kitOf(f.c,f.skin,on);f.flash=26;f.showT=130;f.sp=on?FORMP[f.c]:SHOW[f.c][0][0];setMood(f,on?'angry':'laugh',120);for(const r of[120,200,290])ring(f.x,f.y-100,r,f.kit.col);if(on){SFX.god();speak(f,'form',f.kit.say.form)}else SFX.shield();drawSel()};$('#selBack').onclick=closeSel;$('#nameIn').oninput=()=>{const c=picks[selSide].c;charNames[c]=$('#nameIn').value.trim()||CNAME[c];saveSel();const b=$(`#sides [data-side="${selSide}"]`);if(b)b.lastChild.textContent=' '+charNames[c]};$('#nameIn').onchange=()=>{if(net.on)netPick()};
+  const setForm=on=>{const f=show[selSide];picks[selSide].e=on;saveSel();if(net.on)netPick();f.god=on?1e9:0;f.kit=kitOf(f.c,f.skin,on);f.flash=26;f.showT=130;f.sp=on?FORMP[f.c]:SHOW[f.c][0][0];setMood(f,on?'angry':'laugh',120);for(const r of[120,200,290])ring(f.x,f.y-100,r,f.kit.col);if(on){SFX.god();speak(f,'form',f.kit.say.form)}else SFX.shield();drawSel()};$('#selBack').onclick=closeSel;$('#nameIn').oninput=()=>{const c=picks[selSide].c;charNames[c]=$('#nameIn').value.trim()||CNAME[c];saveSel();const b=$(`#sides [data-side="${selSide}"]`);if(b&&!(net.on&&lob.live))b.lastChild.textContent=' '+charNames[c]};$('#nameIn').onchange=()=>{if(net.on)netPick()};
   $('#fight').onclick=()=>{if(net.on)return askFight();selOn=false;$('#sel').hidden=true;choose.done=false;begin(selMode)};$('#askY').onclick=askYes;$('#askN').onclick=askNo;
   document.querySelectorAll('#steps [data-step]').forEach(b=>b.onclick=()=>{const s=$(b.dataset.for),n=s.options.length;s.selectedIndex=(s.selectedIndex+ +b.dataset.step+n)%n;s.dispatchEvent(new Event('change'))});
   for(const s of['#roundSel','#arenaSel','#lvl','#timeSel'])$(s).addEventListener('change',()=>{try{localStorage.setItem('tvd-opt',JSON.stringify([$('#lvl').value,$('#roundSel').value,$('#arenaSel').value,$('#timeSel').value]))}catch(e){}if(net.on&&net.boss)netPick()});
@@ -1576,7 +1617,8 @@ let wantTune='';try{wantTune=localStorage.getItem('tvd-music')||''}catch(e){}set
 {const R0=Math.random;for(const k in SFX){const fn=SFX[k];SFX[k]=(...a)=>{const r=Math.random;Math.random=R0;try{return((SFXS[fxStyle]||{})[k]||fn)(...a)}finally{Math.random=r}}}}
 bindSel();bindPhoto();bindFx();bindLob();reset();
 songDB('get',0,v=>{if(v&&v.blob){ownSong=v;if(!wantTune||wantTune==='own')setTune('own',1);else drawTune()}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden&&phase==='fight'&&!paused)togglePause();if(AC){if(document.hidden)AC.suspend();else AC.resume()}syncSong()});
+addEventListener('pagehide',()=>{if(net.on&&lob.room)rtCast(lob.room,{t:'bye'})});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&phase==='fight'&&!paused)togglePause();if(!document.hidden&&rt.want)rtBeat();if(AC){if(document.hidden)AC.suspend();else AC.resume()}syncSong()});
 let isTouch=matchMedia('(pointer:coarse)').matches||navigator.maxTouchPoints>0&&Math.min(innerWidth,innerHeight)<500;
 /* ---------- full screen hides the browser's address bar. On touch it also turns on by itself when a game starts ---------- */
 const FS=document.documentElement,fsEl=()=>document.fullscreenElement||document.webkitFullscreenElement,fsReq=FS.requestFullscreen||FS.webkitRequestFullscreen,fsCan=!!fsReq&&(document.fullscreenEnabled||document.webkitFullscreenEnabled)!==false,fsApp=navigator.standalone===true||matchMedia('(display-mode: standalone)').matches||matchMedia('(display-mode: fullscreen)').matches&&!fsEl();

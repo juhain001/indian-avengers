@@ -725,9 +725,9 @@ function netFix(n){const S=net.host&&net.host[n],M=net.hist[n];if(!S||!M)return;
 /* fit the input delay to the real connection, so slow links stay smooth and fast ones stay quick */
 function netPing(){clearInterval(net.pi);net.rt=[];net.pi=setInterval(()=>{if(!net.on)clearInterval(net.pi);else if(!net.run||!(net.ch&&net.ch.relay))net.tx({t:'pg',k:performance.now()})},400)}
 function netDelay(){const rl=net.ch&&net.ch.relay;if(!lob.live)return 4;return net.rt&&net.rt.length?clamp(Math.ceil(Math.max(...net.rt)/33.4)+(rl?6:2),rl?12:4,28):rl?18:8}
-function netStart(){const m={t:'go',hs:net.side,D:netDelay(),g:net.g+1,seed:Math.random()*2**31|0,p:picks,nm:charNames,r:$('#roundSel').value,a:$('#arenaSel').value};net.tx(m);netGo(m)}
+function netStart(){const m={t:'go',hs:net.side,D:netDelay(),g:net.g+1,seed:Math.random()*2**31|0,p:picks.map((p,i)=>({...p,nm:i===net.side?(lob.live?lob.name:charNames[p.c]):p.nm||(lob.live?lob.peer:'')})),nm:charNames,r:$('#roundSel').value,a:$('#arenaSel').value};net.tx(m);netGo(m)}
 function netGo(m){if(!net.boss)net.side=m.hs?0:1;Object.assign(net,{run:true,D:clamp(m.D|0||4,2,30),log:{},g:m.g,seed:m.seed,n:0,sent:-1,q:[],down:{},mine:{},theirs:{},hist:{},host:{},wait:0,fixes:0});for(let i=0;i<net.D;i++)net.mine[i]=net.theirs[i]=[];for(const f of net.early||[])if(f.g===m.g)net.theirs[f.n]=f.e;net.early=[];
-  picks=m.p.map(p=>({c:clamp(p.c|0,0,3),s:clamp(p.s|0,0,5),e:p.e?1:0}));net.names=m.p.map((p,i)=>String(p.nm||m.nm[p.c]||'').slice(0,24)||CNAME[p.c]);$('#roundSel').value=m.r;$('#arenaSel').value=m.a;tick=0;seeded(m.seed,()=>begin(2));seeded(m.seed+1,()=>pickArena())}
+  picks=m.p.map(p=>({c:clamp(p.c|0,0,3),s:clamp(p.s|0,0,5),e:p.e?1:0,nm:String(p.nm||'').slice(0,24)}));net.names=m.p.map((p,i)=>String(p.nm||m.nm[p.c]||'').slice(0,24)||CNAME[p.c]);$('#roundSel').value=m.r;$('#arenaSel').value=m.a;tick=0;seeded(m.seed,()=>begin(2));seeded(m.seed+1,()=>pickArena())}
 function netMsg(m){if(!m||typeof m!=='object')return;
   if(m.t==='f'&&Array.isArray(m.e)){const e=m.e.filter(x=>Array.isArray(x)&&INP.includes(x[0]));if(m.g===net.g&&net.run){if(m.n>=net.n)net.theirs[m.n]=e}else(net.early=net.early||[]).push({g:m.g,n:m.n,e})}
   else if(m.t==='need'&&m.g===net.g&&net.run){for(let i=m.n|0,k=0;k<40;k++,i++)if(net.log[i])net.tx({t:'f',g:net.g,n:i,e:net.log[i]})}

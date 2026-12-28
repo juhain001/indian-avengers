@@ -53,7 +53,7 @@ button:hover{filter:brightness(1.12)}button:active{transform:translateY(3px);box
 .keys td:first-child{white-space:nowrap;color:var(--gold);font-weight:700}
 .tip{font-size:14px;margin-top:12px;color:#cdd2e4}
 @media(max-width:620px){.keys{grid-template-columns:1fr}}
-.opt{margin-top:14px}button[data-snd],button.song{background:#dfe4f5;box-shadow:0 4px 0 #6d7492;font-size:14px;padding:9px 14px}
+#updBar{position:fixed;left:50%;top:max(8px,env(safe-area-inset-top));transform:translateX(-50%);z-index:60;display:flex;align-items:center;gap:10px;max-width:94vw;padding:8px 12px;background:#10131f;border:2px solid var(--gold);color:#fff;font-size:14px}#updBar[hidden]{display:none}#updBar button{font-size:13px;padding:6px 10px;white-space:nowrap}.opt{margin-top:14px}button[data-snd],button.song{background:#dfe4f5;box-shadow:0 4px 0 #6d7492;font-size:14px;padding:9px 14px}
 #fps{position:fixed;left:calc(6px + env(safe-area-inset-left));bottom:calc(4px + env(safe-area-inset-bottom));z-index:4;font:700 13px Consolas,monospace;color:#7dff8c;background:rgba(0,0,0,.55);padding:2px 6px;pointer-events:none}
 #layBar{position:fixed;top:calc(10px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:6;width:max-content;max-width:94vw;background:#1c2136;border:2px solid var(--gold);padding:10px;text-align:center}#layBar p{margin:0 0 8px}#layBar button{font-size:15px;padding:7px 14px}#touch.ed{z-index:5}#touch.ed button{outline:2px dashed #ffd75e;opacity:1;cursor:move}
 .chips{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;max-width:620px;margin:8px auto}.chips button{font-size:14px;padding:8px 12px;background:#2a3150;color:var(--paper);box-shadow:none;min-height:40px}.chips button[aria-pressed=true]{background:var(--gold);color:var(--ink)}#comboNow{color:var(--gold);font-weight:700;min-height:1.5em;margin:8px 0}
@@ -92,7 +92,7 @@ button:hover{filter:brightness(1.12)}button:active{transform:translateY(3px);box
 <body>
 <canvas id="c" aria-label="Fighting game arena"></canvas>
 <button id="pauseBtn" hidden>Pause</button><div id="fps" hidden></div>
-<div id="layBar" hidden><p>Drag the buttons where you want them</p><button id="layOk">Done</button> <button id="layNo" class="song">Put back</button></div>
+<div id="updBar" role="status" hidden><span id="updT"></span><button id="updGo">Refresh now</button><button id="updX" class="song" aria-label="Close">&#10005;</button></div><div id="layBar" hidden><p>Drag the buttons where you want them</p><button id="layOk">Done</button> <button id="layNo" class="song">Put back</button></div>
 <div id="touch" hidden></div>
 
 <div class="panel" id="menu"><div class="home">
@@ -884,7 +884,7 @@ function lobCfg(){const c=window.TVD_ONLINE;if(!c||typeof c.url!=='string'||type
 /* a secret key must never be on a website */
 function lobSecret(){const k=window.TVD_ONLINE&&String(window.TVD_ONLINE.key||'').trim()||'';if(/^sb_secret_/.test(k))return true;try{return JSON.parse(atob(k.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).role==='service_role'}catch(e){return false}}
 const lobSay=t=>{$('#lobMsg').textContent=t};
-function openLobby(msg){for(const s of['#menu','#sel','#net','#over','#pause'])$(s).hidden=true;selOn=false;$('#lob').hidden=false;lob.msg=msg||'';
+function openLobby(msg){updCheck();for(const s of['#menu','#sel','#net','#over','#pause'])$(s).hidden=true;selOn=false;$('#lob').hidden=false;lob.msg=msg||'';
   if(lobSecret()){$('#lobName').hidden=$('#lobRoom').hidden=true;lobSay('Stopped: online-config.js holds a SECRET key. Swap it for the publishable key, and replace the secret key in Supabase.');return}
   if(!lobCfg()){$('#lobName').hidden=$('#lobRoom').hidden=true;lobSay('Online play is not set up yet. Fill in online-config.js first.');return}
   if(!lob.live){$('#lobName').hidden=false;$('#lobRoom').hidden=true;$('#lobIn').value=lob.name;lobSay(lob.msg||'Pick a name. Everyone online can see it.');$('#lobIn').focus();return}lobState('free');lobDraw()}
@@ -919,7 +919,7 @@ function lobAsk(k,name){if(lob.out||lob.ask||net.on)return;lob.msg='';lobCall('t
 /* the question is repeated until it is answered, so one lost message cannot leave anyone hanging */
 function lobCall(topic,k,name){const room=rid(12),h=rtJoin(topic,{}),say=()=>rtCast(h,{t:'ask',from:lob.id,name:lob.name,room,v:VER});lob.out={k,name,room,h,say};lobRoom(room,0);say()}
 /* two different versions cannot play together. The older one fetches the new page by itself */
-function verBad(v,name){if(v===VER)return'';if(Number.isInteger(v)&&v>VER&&v<9999){if(/^http/.test(location.protocol)&&!location.search.includes('v='+v))setTimeout(()=>location.replace(location.pathname+'?v='+v),1200);return'Your game is an older version. Getting the new one\u2026 If this stays, refresh the page.'}return name+' has an older version of the game. They need to refresh the page, then try again.'}
+function verBad(v,name){if(v===VER)return'';if(Number.isInteger(v)&&v>VER&&v<9999){if(/^http/.test(location.protocol)&&!location.search.includes('v='+v))setTimeout(()=>location.replace(location.pathname+'?v='+v),1200);return'Your game is an older version. Getting the new one\u2026 If this stays, refresh the page.'}return name+' has an older version of the game. It should update by itself now. Try again in a few seconds. If not, they need to close the page and open it again.'}
 function lobInbox(m){if(!/^[0-9a-f]{16}$/.test(m.from)||!/^[0-9a-f]{24}$/.test(m.room))return;
   if(m.t==='stop'){if(lob.ask&&lob.ask.room===m.room){clearTimeout(lob.tm);lob.msg=lob.ask.name+' cancelled.';lob.ask=null;lobDraw()}return}
   if(m.t!=='ask')return;const a={k:m.from,name:cleanName(m.name)||'Player',room:m.room,v:m.v,at:Date.now()};
@@ -979,6 +979,24 @@ function seeded(s,fn){let a=s>>>0;const R=Math.random;Math.random=()=>{a=a+0x6D2
 /* net.D is how far ahead your moves are scheduled. It grows when the other device has to wait for them and shrinks when there is room to spare,
    so one weak moment on the Wi-Fi does not keep stopping the fight. Moves carry their own tick number, so both devices still play exactly the same fight. */
 const VER=57;
+/* the website keeps itself up to date: BUILD goes up with every release, version.json holds the newest one */
+const BUILD=58,SITE='https://juhain001.github.io/indian-avengers/',newV={want:0,at:-1e9,off:false};
+const updSafe=()=>phase==='menu'&&!selOn&&!net.on&&!spec.on&&!lob.out&&!lob.ask&&!lob.code&&!rec&&$('#net').hidden&&$('#ctl').hidden;
+function updBar(t,link){const b=$('#updBar');b.hidden=!t;$('#updT').textContent=t||'';$('#updGo').textContent=link?'Open the new one':'Refresh now'}
+async function updCheck(){const web=!!window.TVD_WEB,now=performance.now();if(!web&&!lobCfg()||document.hidden||now-newV.at<15000)return;newV.at=now;
+  try{const r=await fetch((web?'':SITE)+'version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)return;const b=(await r.json()).build;if(Number.isInteger(b)&&b>BUILD&&b<1e6){newV.want=b;updGo()}}catch(e){}}
+function updGo(){if(!newV.want||newV.off)return;
+  if(!window.TVD_WEB){updBar(updSafe()?'This file is an older version of the game.':'',1);return}
+  if(!updSafe()){updBar(phase==='menu'?'A new version is ready. It loads by itself when you are done here.':'');return}
+  /* two tries for each version, so a slow server can never cause endless reloading */
+  let s=[0,0];try{s=JSON.parse(sessionStorage.getItem('tvd-upd'))||s}catch(e){}const n=s[0]===newV.want?s[1]:0;
+  if(n>1){updBar('A new version is ready.');return}
+  try{sessionStorage.setItem('tvd-upd',JSON.stringify([newV.want,n+1]));if(!$('#lob').hidden)sessionStorage.setItem('tvd-relob','1')}catch(e){return updBar('A new version is ready.')}
+  updLoad(n)}
+function updLoad(n){newV.off=true;updBar('Getting the new version\u2026');setTimeout(()=>location.replace(location.pathname+'?v='+newV.want+(n?'.'+Date.now():'')+(lob.want?'#code='+lob.want:'')),n?1500:300)}
+function updInit(){$('#updGo').onclick=()=>{if(!window.TVD_WEB){window.open(SITE+'?v='+newV.want,'_blank');return}updLoad(1)};$('#updX').onclick=()=>{newV.off=true;updBar('')};
+  let back='';try{back=sessionStorage.getItem('tvd-relob');sessionStorage.removeItem('tvd-relob')}catch(e){}if(back&&$('#lob').hidden)openLobby('Your game was updated to the newest version.');
+  updCheck();setInterval(updCheck,60000);setInterval(updGo,2000);document.addEventListener('visibilitychange',()=>updCheck());addEventListener('pageshow',e=>{if(e.persisted)updCheck()})}
 function netTick(){const n=net.n;if(net.skip){net.skip=0;return false}if(net.sent!==n){net.sent=n;const a=net.nx;let e=net.q;while(net.nx<=n+net.D){if(e===net.q)net.q=[];net.mine[net.nx]=net.log[net.nx]=e;e=[];net.nx++}delete net.log[n-900];
     if(net.nx>a){const quick=net.fast&&net.fast.readyState==='open',from=quick?Math.max(0,Math.min(a,net.nx-8)):a,b=[];for(let i=from;i<net.nx;i++)b.push(net.log[i]||[]);const s={t:'f',g:net.g,n:net.nx-1,b};if(quick)try{net.fast.send(JSON.stringify(s))}catch(_){net.tx(s)}else net.tx(s)}}
   /* waits are counted in real time, so a 180 Hz screen and a 60 Hz phone agree on how long they were */
@@ -1024,7 +1042,7 @@ function netMsg(m){if(!m||typeof m!=='object')return;
   else if(m.t==='drop'){if(net.direct)netDrop(net.pc)}
   else if(m.t==='po'){const d=performance.now()-m.k;if(d>=0){net.rt=(net.rt||[]).slice(-7);net.rt.push(d)}}
   else if(m.t==='side'){if(!net.run){net.side=1-net.side;selSide=net.side;flipPicks();SFX.shield();if(selOn){burst2(0);burst2(1);drawSel()}}}
-  else if(m.t==='pick'&&m.v!==VER){netEnd('You two have different versions of the game. Both refresh the page, then try again.')}
+  else if(m.t==='pick'&&m.v!==VER){newV.at=-1e9;setTimeout(updCheck,800);netEnd('You two have different versions of the game. The older one updates by itself. Try again in a few seconds.')}
   else if(m.t==='pick'&&m.p){const i=1-net.side;picks[i]={c:clamp(m.p.c|0,0,NC-1),s:clamp(m.p.s|0,0,5),e:m.p.e?1:0,nm:String(m.p.nm||'').slice(0,24)};if(lob.live&&picks[i].nm)lob.peer=cleanName(picks[i].nm)||lob.peer;if(selOn){const f=show[i],p=picks[i];if(!f||f.c!==p.c||f.skin!==p.s||f.god>0!==!!p.e){newShow(i);burst2(i)}drawSel()}}
   else if(m.t==='opt'&&!net.boss){$('#roundSel').value=m.r;$('#arenaSel').value=m.a;$('#timeSel').value=m.tm}
   else if(m.t==='go'&&!net.boss)netGo(m);
@@ -2063,7 +2081,7 @@ $('#vFile').onchange=e=>{const f=e.target.files[0],k=e.target.dataset.k;e.target
 songDB('get',null,m=>{if(!m)return;for(const k in m)if(m[k]instanceof Blob)ownVox[k]={blob:m[k]};drawVoices();const go=()=>{for(const k in ownVox)if(!ownVox[k].buf)voxDecode(ownVox[k])};if(AC)go();else addEventListener('pointerdown',()=>setTimeout(go,60),{once:true});addEventListener('keydown',()=>setTimeout(go,60),{once:true})},'voices');
 /* the page can resize when a phone hides its bars: never rebuild a button that is being pressed */
 function reTouch(){if(!editing&&$('#touch .on')){clearTimeout(reTouch.t);reTouch.t=setTimeout(reTouch,250);return}if(editing||phase!=='menu'&&phase!=='over')touchUI()}addEventListener('resize',reTouch);
-$('#touch').addEventListener('touchstart',e=>e.preventDefault(),{passive:false});$('#touch').addEventListener('contextmenu',e=>e.preventDefault());drawCfg();drawVoices();lobResume();netReload();
+$('#touch').addEventListener('touchstart',e=>e.preventDefault(),{passive:false});$('#touch').addEventListener('contextmenu',e=>e.preventDefault());drawCfg();drawVoices();lobResume();netReload();updInit();
 </script>
 </body>
 </html>
